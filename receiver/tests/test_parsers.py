@@ -578,6 +578,60 @@ class TestParseLog:
         assert r['log_type'] == 'system'
 
 
+# ── Network 11.x SIEM (CEF) firewall events ──────────────────────────────────
+
+class TestParseCefFirewall:
+    OUTBOUND = (
+        'Nov 25 09:24:33 Rehoboam CEF:0|Ubiquiti|UniFi Network|11.0.104|203|Blocked by Firewall|4|'
+        'UNIFIcategory=Security UNIFIhost=Rehoboam proto=TCP spt=57861 dpt=443 act=blocked app=HTTPS '
+        'UNIFIrisk=low UNIFIpolicyName=Server NTP Only UNIFIpolicyType=Firewall UNIFIdirection=outgoing '
+        'deviceInboundInterface=Default deviceOutboundInterface=NBN dst=84.200.39.220 '
+        'UNIFIsrcClientAlias=Client B UNIFIsrcClientIp=192.168.100.20 UNIFIsrcClientMac=aa:bb:cc:dd:ee:ff '
+        'UNIFIsrcZone=Internal UNIFIdstRegion=DE UNIFIdstZone=External UNIFIfirewallPolicy=Server NTP Only '
+        'UNIFIutcTime=2026-11-24T22:24:33.451Z msg=Client B was blocked from accessing 84.200.39.220 '
+        'by the Server NTP Only Firewall Policy.'
+    )
+
+    def test_detected_as_firewall(self):
+        body = self.OUTBOUND.split(' Rehoboam ', 1)[1]
+        assert detect_log_type(body) == 'firewall'
+
+    def test_non_firewall_cef_stays_system(self):
+        body = 'CEF:0|Ubiquiti|UniFi Network|11.0.104|101|Admin Login|2|UNIFIcategory=System msg=Admin logged in'
+        assert detect_log_type(body) == 'system'
+
+    def test_outbound_block_fields(self, monkeypatch):
+        monkeypatch.setenv('TZ', 'UTC')
+        r = parse_log(self.OUTBOUND)
+        assert r['log_type'] == 'firewall'
+        assert r['rule_name'] == 'Server NTP Only'
+        assert r['rule_action'] == 'block'
+        assert r['direction'] == 'outbound'
+        assert r['protocol'] == 'tcp'
+        assert r['src_port'] == 57861
+        assert r['dst_port'] == 443
+        # outbound events carry no src=; the source is UNIFIsrcClientIp
+        assert r['src_ip'] == '192.168.100.20'
+        assert r['dst_ip'] == '84.200.39.220'
+        assert r['interface_in'] == 'Default'
+        assert r['interface_out'] == 'NBN'
+        assert r['mac_address'] == 'aa:bb:cc:dd:ee:ff'
+        assert r['raw_log'] == self.OUTBOUND
+
+    def test_explicit_src_wins_over_client_ip(self, monkeypatch):
+        monkeypatch.setenv('TZ', 'UTC')
+        line = self.OUTBOUND.replace('dst=84.200.39.220 ', 'src=10.9.9.9 dst=84.200.39.220 ')
+        assert parse_log(line)['src_ip'] == '10.9.9.9'
+
+    def test_incoming_allowed(self, monkeypatch):
+        monkeypatch.setenv('TZ', 'UTC')
+        line = self.OUTBOUND.replace('act=blocked', 'act=allowed').replace(
+            'UNIFIdirection=outgoing', 'UNIFIdirection=incoming')
+        r = parse_log(line)
+        assert r['rule_action'] == 'allow'
+        assert r['direction'] == 'inbound'
+
+
 # ── Invalid-field warnings are rate-limited and repr-escaped ─────────────────
 
 class TestInvalidFieldWarnings:
