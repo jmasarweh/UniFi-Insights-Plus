@@ -357,6 +357,48 @@ def parse_firewall(body: str) -> dict:
     return result
 
 
+_CEF_KEY = re.compile(r'(?:(?<=\s)|^)([A-Za-z][A-Za-z0-9]*)=')
+
+
+def _parse_cef_extension(ext: str) -> dict:
+    """Split a CEF extension into {key: value}; values may contain spaces."""
+    fields = {}
+    matches = list(_CEF_KEY.finditer(ext))
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(ext)
+        fields[m.group(1)] = ext[m.end():end].strip()
+    return fields
+
+
+def parse_cef_firewall(body: str) -> dict:
+    """Parse a UniFi Network 11.x SIEM (CEF) firewall event."""
+    parts = body.split('|', 7)
+    f = _parse_cef_extension(parts[7]) if len(parts) == 8 else {}
+    result = {'log_type': 'firewall'}
+
+    result['rule_name'] = f.get('UNIFIpolicyName') or f.get('UNIFIfirewallPolicy') or None
+    result['rule_desc'] = None
+    result['interface_in'] = f.get('deviceInboundInterface') or None
+    result['interface_out'] = f.get('deviceOutboundInterface') or None
+    result['src_ip'] = f.get('src') or f.get('UNIFIsrcClientIp') or None
+    result['dst_ip'] = f.get('dst') or None
+    result['protocol'] = f['proto'].lower() if f.get('proto') else None
+    result['src_port'] = int(f['spt']) if f.get('spt', '').isdigit() else None
+    result['dst_port'] = int(f['dpt']) if f.get('dpt', '').isdigit() else None
+    result['service_name'] = get_service_name(result['dst_port'], result['protocol'])
+    result['mac_address'] = f.get('UNIFIsrcClientMac') or None
+
+    act = f.get('act', '').lower()
+    result['rule_action'] = {'blocked': 'block', 'allowed': 'allow'}.get(act)
+
+    direction = {'outgoing': 'outbound', 'incoming': 'inbound'}.get(f.get('UNIFIdirection', '').lower())
+    result['direction'] = direction or derive_direction(
+        result['interface_in'], result['interface_out'], result['rule_name'],
+        result['src_ip'], result['dst_ip']
+    )
+    return result
+
+
 def parse_dns(body: str) -> dict:
     """Parse a DNS (dnsmasq) log line."""
     result = {'log_type': 'dns'}
@@ -474,6 +516,9 @@ def detect_log_type(body: str) -> str:
         return 'firewall'
     if body.startswith('[') and 'DESCR=' in body:
         return 'firewall'
+    # UniFi Network 11.x SIEM (CEF) firewall events
+    if body.startswith('CEF:') and 'UNIFIpolicyType=Firewall' in body:
+        return 'firewall'
 
     # DHCP: dnsmasq-dhcp messages
     if 'dnsmasq-dhcp' in body or 'DHCPACK' in body or 'DHCPDISCOVER' in body or 'DHCPREQUEST' in body or 'DHCPOFFER' in body:
@@ -517,7 +562,7 @@ def parse_log(raw_log: str) -> dict | None:
     log_type = detect_log_type(body)
 
     if log_type == 'firewall':
-        parsed = parse_firewall(body)
+        parsed = parse_cef_firewall(body) if body.startswith('CEF:') else parse_firewall(body)
     elif log_type == 'dns':
         parsed = parse_dns(body)
     elif log_type == 'dhcp':
