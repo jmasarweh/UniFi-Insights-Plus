@@ -1,6 +1,7 @@
 """Regression tests for db.py schema migration coordination."""
 
 import inspect
+import re
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -758,3 +759,22 @@ def test_run_retention_cleanup_progress_callback(monkeypatch):
     assert result['status'] == 'complete'
     assert len(progress_calls) >= 1
     assert progress_calls[0]['phase'] == 'dns'
+
+
+def test_interface_columns_fit_cef_network_names(monkeypatch):
+    """CEF events carry network names ("Corporate LAN Network"), not kernel names."""
+    migration_cursor = FakeCursor()
+    database, _logger = _make_database(
+        monkeypatch,
+        [migration_cursor, _validation_cursor()],
+    )
+
+    database._ensure_schema()
+
+    executed_sql = [sql for sql, _params in migration_cursor.executed]
+    create_logs = next(s for s in executed_sql if "CREATE TABLE IF NOT EXISTS logs (" in s)
+    for column in ("interface_in", "interface_out"):
+        assert re.search(rf"{column}\s+VARCHAR\(255\)", create_logs)
+        assert any(
+            f"ALTER COLUMN {column} TYPE VARCHAR(255)" in s for s in executed_sql
+        ), f"existing installs never widen {column}"

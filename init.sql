@@ -14,8 +14,8 @@ CREATE TABLE IF NOT EXISTS logs (
     rule_name   VARCHAR(100),
     rule_desc   VARCHAR(255),
     rule_action VARCHAR(20),           -- allow, block, redirect
-    interface_in  VARCHAR(20),
-    interface_out VARCHAR(20),
+    interface_in  VARCHAR(255),
+    interface_out VARCHAR(255),
     mac_address MACADDR,
     hostname    VARCHAR(255),
     dns_query   VARCHAR(255),

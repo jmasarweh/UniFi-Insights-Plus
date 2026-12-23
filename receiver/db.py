@@ -346,8 +346,8 @@ class Database:
                 rule_name   VARCHAR(100),
                 rule_desc   VARCHAR(255),
                 rule_action VARCHAR(20),
-                interface_in  VARCHAR(20),
-                interface_out VARCHAR(20),
+                interface_in  VARCHAR(255),
+                interface_out VARCHAR(255),
                 mac_address MACADDR,
                 hostname    VARCHAR(255),
                 dns_query   VARCHAR(255),
@@ -728,6 +728,20 @@ END $$;""",
             )""",
             """CREATE INDEX IF NOT EXISTS idx_rdns_cache_looked_up_at
                 ON rdns_cache (looked_up_at)""",
+            # CEF firewall events carry network names, which outgrow VARCHAR(20).
+            # Checked first so later boots skip the table lock.
+            """DO $$ BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema() AND table_name = 'logs'
+                      AND column_name IN ('interface_in', 'interface_out')
+                      AND character_maximum_length < 255
+                ) THEN
+                    ALTER TABLE logs
+                        ALTER COLUMN interface_in TYPE VARCHAR(255),
+                        ALTER COLUMN interface_out TYPE VARCHAR(255);
+                END IF;
+            END $$""",
         ]
         try:
             with self.get_conn() as conn:
