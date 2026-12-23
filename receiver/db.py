@@ -865,6 +865,23 @@ END $$;""",
                         )
                         sys.exit(1)
 
+                    # Not fatal: installs whose names fit the old width keep working.
+                    vcur.execute("""SELECT min(character_maximum_length)
+                                   FROM information_schema.columns
+                                   WHERE table_schema = current_schema() AND table_name = 'logs'
+                                     AND column_name IN ('interface_in', 'interface_out')
+                                     AND character_maximum_length < 255""")
+                    narrow = vcur.fetchone()
+                    if narrow and narrow[0]:
+                        logger.error(
+                            "logs.interface_in/interface_out were not widened: firewall events with "
+                            "interface names longer than %d characters will be dropped. "
+                            "Run as the owner of the logs table: ALTER TABLE logs "
+                            "ALTER COLUMN interface_in TYPE VARCHAR(255), "
+                            "ALTER COLUMN interface_out TYPE VARCHAR(255);",
+                            narrow[0]
+                        )
+
             logger.info("Schema migrations applied and validated.")
         except SystemExit:
             raise
