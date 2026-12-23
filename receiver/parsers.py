@@ -358,6 +358,8 @@ def parse_firewall(body: str) -> dict:
 
 
 _CEF_KEY = re.compile(r'(?:(?<=\s)|^)([A-Za-z][A-Za-z0-9]*)=')
+_CEF_ESCAPE = re.compile(r'\\([\\=nr])')
+_CEF_UNESCAPED = {'n': '\n', 'r': '\r'}
 
 
 def _parse_cef_extension(ext: str) -> dict:
@@ -366,8 +368,31 @@ def _parse_cef_extension(ext: str) -> dict:
     matches = list(_CEF_KEY.finditer(ext))
     for i, m in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(ext)
-        fields[m.group(1)] = ext[m.end():end].strip()
+        fields[m.group(1)] = _CEF_ESCAPE.sub(
+            lambda e: _CEF_UNESCAPED.get(e.group(1), e.group(1)), ext[m.end():end].strip())
     return fields
+
+
+def _derive_cef_direction(result: dict) -> str:
+    """Derive direction for a CEF event that carries no UNIFIdirection.
+
+    CEF events name networks ("Default", "NBN") instead of kernel interfaces, so
+    WAN_INTERFACES may match neither side. Tell WAN traffic from the IPs then.
+    """
+    direction = derive_direction(
+        result['interface_in'], result['interface_out'], result['rule_name'],
+        result['src_ip'], result['dst_ip']
+    )
+    if direction != 'inter_vlan':
+        return direction
+    try:
+        src_public = ipaddress.ip_address(result['src_ip'] or '').is_global
+        dst_public = ipaddress.ip_address(result['dst_ip'] or '').is_global
+    except ValueError:
+        return direction
+    if src_public == dst_public:
+        return direction
+    return 'inbound' if src_public else 'outbound'
 
 
 def parse_cef_firewall(body: str) -> dict:
@@ -387,15 +412,15 @@ def parse_cef_firewall(body: str) -> dict:
     result['dst_port'] = int(f['dpt']) if f.get('dpt', '').isdigit() else None
     result['service_name'] = get_service_name(result['dst_port'], result['protocol'])
     result['mac_address'] = f.get('UNIFIsrcClientMac') or None
+    # Fallback name: enrichment prefers the UniFi API name when it has one
+    if f.get('UNIFIsrcClientAlias'):
+        result['src_device_name'] = f['UNIFIsrcClientAlias']
 
     act = f.get('act', '').lower()
     result['rule_action'] = {'blocked': 'block', 'allowed': 'allow'}.get(act)
 
     direction = {'outgoing': 'outbound', 'incoming': 'inbound'}.get(f.get('UNIFIdirection', '').lower())
-    result['direction'] = direction or derive_direction(
-        result['interface_in'], result['interface_out'], result['rule_name'],
-        result['src_ip'], result['dst_ip']
-    )
+    result['direction'] = direction or _derive_cef_direction(result)
     return result
 
 

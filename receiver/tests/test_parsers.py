@@ -631,6 +631,28 @@ class TestParseCefFirewall:
         assert r['rule_action'] == 'allow'
         assert r['direction'] == 'inbound'
 
+    @pytest.mark.parametrize('src, dst, expected', [
+        ('192.168.100.20', '84.200.39.220', 'outbound'),
+        ('84.200.39.220', '192.168.100.20', 'inbound'),
+        ('192.168.100.20', '192.168.20.5', 'inter_vlan'),
+    ])
+    def test_direction_without_unifidirection(self, monkeypatch, src, dst, expected):
+        monkeypatch.setenv('TZ', 'UTC')
+        # Interface names are network names, so WAN_INTERFACES matches neither
+        line = self.OUTBOUND.replace('UNIFIdirection=outgoing ', '').replace(
+            'dst=84.200.39.220 ', f'src={src} dst={dst} ')
+        assert parse_log(line)['direction'] == expected
+
+    def test_escaped_values_are_decoded(self, monkeypatch):
+        monkeypatch.setenv('TZ', 'UTC')
+        line = self.OUTBOUND.replace(
+            'UNIFIpolicyName=Server NTP Only', r'UNIFIpolicyName=Permit A\=B C:\\new')
+        assert parse_log(line)['rule_name'] == r'Permit A=B C:\new'
+
+    def test_source_alias_is_kept_as_device_name(self, monkeypatch):
+        monkeypatch.setenv('TZ', 'UTC')
+        assert parse_log(self.OUTBOUND)['src_device_name'] == 'Client B'
+
 
 # ── Invalid-field warnings are rate-limited and repr-escaped ─────────────────
 
